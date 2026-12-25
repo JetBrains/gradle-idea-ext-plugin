@@ -10,6 +10,7 @@ import org.gradle.testfixtures.ProjectBuilder
 import org.jetbrains.gradle.ext.BuildIdeArtifact.DEFAULT_DESTINATION
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import java.io.BufferedOutputStream
@@ -71,6 +72,45 @@ class BuildIdeArtifactTest {
         assertThat(target)
                 .exists()
                 .hasContent(payload)
+    }
+
+    @Test
+    fun `test file copy with output name`() {
+        val copy = ideArtifact.artifact.file("source.jar")
+        copy.outputFileName = "renamed.jar"
+        val source = myProject.file("source.jar").apply { writeText("payload") }
+
+        assertEquals(listOf(source.invariantSeparatorsPath), copy.toMap()["sourceFiles"])
+        assertEquals("renamed.jar", copy.toMap()["outputFileName"])
+        ideArtifact.createArtifact()
+
+        assertThat(File(ideArtifact.outputDirectory, "renamed.jar")).hasContent("payload")
+        assertFalse(File(ideArtifact.outputDirectory, source.name).exists())
+    }
+
+    @Test
+    fun `test multiple files retain their names and model`() {
+        val first = myProject.file("first.txt").apply { writeText("first") }
+        val second = myProject.file("second.txt").apply { writeText("second") }
+        val copy = ideArtifact.artifact.file("first.txt", "second.txt")
+
+        assertFalse(copy.toMap().containsKey("outputFileName"))
+        assertEquals(listOf(first.invariantSeparatorsPath, second.invariantSeparatorsPath), copy.toMap()["sourceFiles"])
+        ideArtifact.createArtifact()
+        assertThat(File(ideArtifact.outputDirectory, first.name)).hasContent("first")
+        assertThat(File(ideArtifact.outputDirectory, second.name)).hasContent("second")
+
+        copy.outputFileName = "same.txt"
+        assertThrows(IllegalArgumentException::class.java) { copy.toMap() }
+        assertThrows(IllegalArgumentException::class.java) { ideArtifact.createArtifact() }
+    }
+
+    @Test
+    fun `test output name must be a single file name`() {
+        val copy = ideArtifact.artifact.file("source.txt")
+        for (name in listOf("", " ", ".", "..", "../escape", "..\\escape", "/absolute", "C:relative", "a/b", "a\u0000b")) {
+            assertThrows(IllegalArgumentException::class.java) { copy.outputFileName = name }
+        }
     }
 
     @Test

@@ -370,9 +370,32 @@ class FileCopy extends FileBasedArtifact {
     super(project, sourceFiles, ArtifactType.FILE)
   }
 
+  String outputFileName
+
+  void setOutputFileName(String name) {
+    if (name != null && (!name.trim() || name in ['.', '..'] ||
+        name.contains('/') || name.contains('\\') || name.contains(':') || name.contains('\u0000'))) {
+      throw new IllegalArgumentException("outputFileName must be a single non-blank file name")
+    }
+    outputFileName = name
+  }
+
+  @Override
+  Map<String, ?> toMap() {
+    def model = super.toMap()
+    if (outputFileName != null) {
+      model.outputFileName = outputFileName
+    }
+    return model
+  }
+
   @Override
   Set<File> filter(Set<File> sources) {
-    return sources.findAll { it.isFile() }
+    def files = sources.findAll { it.isFile() }
+    if (outputFileName != null && files.size() > 1) {
+      throw new IllegalArgumentException("outputFileName cannot be used with multiple files")
+    }
+    return files
   }
 
   @Override
@@ -382,9 +405,16 @@ class FileCopy extends FileBasedArtifact {
     }
 
     def filtered = filter(sources.files)
+    def targetName = outputFileName
+    if (targetName != null && Files.isSymbolicLink(new File(destination, targetName).toPath())) {
+      throw new IllegalArgumentException("outputFileName must not target a symbolic link")
+    }
     project.copy {
       from filtered
       into destination
+      if (targetName != null) {
+        rename { String ignored -> targetName }
+      }
     }
   }
 }
