@@ -15,7 +15,10 @@ import org.gradle.api.tasks.TaskAction
 
 import javax.inject.Inject
 import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption
 import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
 abstract class TypedArtifact implements MapConvertible {
@@ -102,8 +105,24 @@ abstract class RecursiveArtifact extends TypedArtifact {
     return child
   }
 
+  /**
+   * Use extractedDirectory(pathInJar: '/lib/', 'app.jar') to copy only the contents of lib.
+   * Builds are additive. Use a clean build to remove old output after changing the selector.
+   */
+  ExtractedArchive extractedDirectory(Map options, Object... archivePaths) {
+    if (options.size() != 1 || !options.containsKey('pathInJar')) {
+      throw new IllegalArgumentException("Expected only the pathInJar option")
+    }
+    return addExtractedArchive(options.pathInJar, archivePaths)
+  }
+
   ExtractedArchive extractedDirectory(Object... archivePaths) {
+    return addExtractedArchive(null, archivePaths)
+  }
+
+  private ExtractedArchive addExtractedArchive(String pathInJar, Object[] archivePaths) {
     def child = new ExtractedArchive(project, project.files(archivePaths))
+    child.pathInJar = pathInJar
     children.add(child)
     return child
   }
@@ -414,6 +433,37 @@ class DirCopy extends FileBasedArtifact {
 }
 
 class ExtractedArchive extends FileBasedArtifact {
+  String pathInJar
+
+  void setPathInJar(String path) {
+    if (path == null || path == '/') {
+      pathInJar = path
+      return
+    }
+    if (path.contains('//')) {
+      throw new IllegalArgumentException("Invalid pathInJar: $path")
+    }
+    String directory = path.replaceFirst('^/', '').replaceFirst('/$', '')
+    if (!safePath(directory)) {
+      throw new IllegalArgumentException("Invalid pathInJar: $path")
+    }
+    pathInJar = "/${directory}/"
+  }
+
+  private static boolean safePath(String path) {
+    return !path.contains('\\') && !path.contains(':') && path.indexOf(0) < 0 &&
+            path.split('/', -1).every { it && it != '.' && it != '..' }
+  }
+
+  @Override
+  Map<String, ?> toMap() {
+    def result = super.toMap()
+    if (pathInJar != null) {
+      result.put('pathInJar', pathInJar)
+    }
+    return result
+  }
+
   ExtractedArchive(Project project, ConfigurableFileCollection sourceArchives) {
     super(project, sourceArchives, ArtifactType.EXTRACTED_DIR)
   }
@@ -430,9 +480,48 @@ class ExtractedArchive extends FileBasedArtifact {
     }
 
     def filtered = filter(sources.files)
+    if (pathInJar && pathInJar != '/') {
+      // Validate raw ZIP names before path splitting and skip unrelated directories.
+      String prefix = pathInJar.substring(1)
+      def root = destination.toPath().toRealPath()
+      filtered.each { archive ->
+        new ZipFile(archive).withCloseable { zip ->
+          zip.entries().each { ZipEntry entry ->
+            if (entry.name.startsWith(prefix) && entry.name != prefix) {
+              extractEntry(zip, entry, prefix, root)
+            }
+          }
+        }
+      }
+      return
+    }
+
     project.copy {
       from filtered.collect { project.zipTree(it) }
       into destination
+    }
+  }
+
+  private static void extractEntry(ZipFile zip, ZipEntry entry, String prefix, Path root) {
+    String relative = entry.name.substring(prefix.length())
+    if (entry.directory) relative = relative.replaceFirst('/$', '')
+    if (!safePath(relative)) {
+      throw new IllegalArgumentException("Unsafe archive entry: ${entry.name}")
+    }
+    def target = root.resolve(relative)
+    if (!target.toFile().canonicalFile.toPath().startsWith(root)) {
+      throw new IllegalArgumentException("Archive entry escapes destination: ${entry.name}")
+    }
+    if (entry.directory) {
+      Files.createDirectories(target)
+    } else {
+      if (Files.isDirectory(target)) {
+        throw new IOException("Cannot overwrite directory: $target")
+      }
+      Files.createDirectories(target.parent)
+      zip.getInputStream(entry).withCloseable { input ->
+        Files.copy(input, target, StandardCopyOption.REPLACE_EXISTING)
+      }
     }
   }
 }

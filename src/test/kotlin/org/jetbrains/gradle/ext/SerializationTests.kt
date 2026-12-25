@@ -507,6 +507,7 @@ class SerializationTests {
       create("art2") {
         it.artifact("art1")
         it.extractedDirectory("my.zip")
+        it.extractedDirectory(mapOf("pathInJar" to "/lib/"), "my.zip")
       }
     }
 
@@ -575,6 +576,13 @@ class SerializationTests {
       |                    "sourceFiles": [
       |                        "$archivePath"
       |                    ]
+      |                },
+      |                {
+      |                    "type": "EXTRACTED_DIR",
+      |                    "sourceFiles": [
+      |                        "$archivePath"
+      |                    ],
+      |                    "pathInJar": "/lib/"
       |                }
       |            ]
       |        }
