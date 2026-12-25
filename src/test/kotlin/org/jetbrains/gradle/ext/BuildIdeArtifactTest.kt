@@ -10,6 +10,7 @@ import org.gradle.testfixtures.ProjectBuilder
 import org.jetbrains.gradle.ext.BuildIdeArtifact.DEFAULT_DESTINATION
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import java.io.BufferedOutputStream
@@ -253,6 +254,75 @@ class BuildIdeArtifactTest {
         } finally {
             temp.deleteRecursively()
         }
+    }
+
+    private fun jar(name: String, vararg entries: String): File {
+        val archive = myProject.file(name)
+        ZipOutputStream(archive.outputStream()).use { zip ->
+            entries.forEach { path ->
+                zip.putNextEntry(ZipEntry(path))
+                if (!path.endsWith("/")) zip.write(path.toByteArray())
+                zip.closeEntry()
+            }
+        }
+        return archive
+    }
+
+    @Test
+    fun `extract directory contents across archives with literal boundaries`() {
+        val first = jar("first.jar", "lib/", "lib/a", "library/", "library/b", "lib2/b", "other/lib/c", "root")
+        val second = jar("second.jar", "lib/nested/d")
+        val extracted = ideArtifact.artifact.extractedDirectory(mapOf("pathInJar" to "/lib/"), first, second)
+        assertEquals("/lib/", extracted.toMap()["pathInJar"])
+        assertEquals(listOf(first.absolutePath, second.absolutePath).map { it.replace('\\', '/') },
+                extracted.toMap()["sourceFiles"])
+
+        ideArtifact.createArtifact()
+        val output = ideArtifact.outputDirectory
+        assertEquals(setOf("a", "nested", "nested/d"),
+                output.walkTopDown().drop(1).map { it.relativeTo(output).invariantSeparatorsPath }.toSet())
+        assertEquals("lib/nested/d", output.resolve("nested/d").readText())
+    }
+
+    @Test
+    fun `explicit root preserves archive layout and omitted path preserves map`() {
+        val extracted = ideArtifact.artifact.extractedDirectory(jar("root.jar", "lib/a"))
+        assertFalse(extracted.toMap().containsKey("pathInJar"))
+        extracted.pathInJar = "/"
+        assertEquals("/", extracted.toMap()["pathInJar"])
+        ideArtifact.createArtifact()
+        assertEquals("lib/a", ideArtifact.outputDirectory.resolve("lib/a").readText())
+    }
+
+    @Test
+    fun `changing selector adds contents and preserves existing output`() {
+        val archive = jar("app.jar", "lib/a", "other/b")
+        val extracted = ideArtifact.artifact.extractedDirectory(mapOf("pathInJar" to "/lib/"), archive)
+        val output = ideArtifact.outputDirectory
+        output.resolve("unrelated").writeText("keep")
+        ideArtifact.createArtifact()
+        assertFalse(output.resolve("b").exists())
+
+        extracted.pathInJar = "/other/"
+        ideArtifact.createArtifact()
+        assertEquals("lib/a", output.resolve("a").readText())
+        assertEquals("other/b", output.resolve("b").readText())
+        assertEquals("keep", output.resolve("unrelated").readText())
+    }
+
+    @Test
+    fun `reject unsafe selectors and escaping entries`() {
+        assertThrows(IllegalArgumentException::class.java) {
+            ideArtifact.artifact.extractedDirectory(mapOf("pathInjar" to "/lib/"), "app.jar")
+        }
+        val extracted = ideArtifact.artifact.extractedDirectory(jar("bad.jar", "lib/../escape"))
+        listOf("//", "//lib/", "/lib//", "lib//nested", "/../", "lib/../other", "C:/lib", "lib\\..\\other").forEach { path ->
+            assertThrows(IllegalArgumentException::class.java) { extracted.pathInJar = path }
+        }
+        extracted.pathInJar = "lib"
+        assertEquals("/lib/", extracted.toMap()["pathInJar"])
+        assertThrows(IllegalArgumentException::class.java) { ideArtifact.createArtifact() }
+        assertFalse(ideArtifact.outputDirectory.parentFile.resolve("escape").exists())
     }
 
     fun createTestArchive(sourceDir: File, destinationFile: File) {
